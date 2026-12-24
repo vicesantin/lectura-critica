@@ -832,7 +832,110 @@ function buildPrompt(tab, docs, a) {
   return { system, user: ask + "\n\nDatos calculados automáticamente (úsalos como evidencia) y extractos de los textos:\n" + JSON.stringify(data) };
 }
 
-if (typeof module !== "undefined") module.exports = { applyVocab, highlightHtml, frameSentences, voicesOf, readDocxText, analyze, kwic, cleanMd, FRAMES, FIELDS, svgChart, makeZip, makeXlsx, makeDocx, mdToBlocks, mdToHtml, autoAnalysis, buildPrompt, csvSemi, TH_UI, TH_EXP };
+/* ============ v6: RIGOR, FIABILIDAD Y OPINIÓN PÚBLICA (funciones puras) ============ */
+function sentKind(s) {
+  const tk = tokenize(s);
+  if (/[«“"]/.test(s) || /\bseg[uú]n\b/i.test(s) || tk.some(t => ATTR.includes(t))) return "declaracion";
+  if (tk.some(t => hit(t, NEG) || hit(t, POS) || hit(t, HEDGE) || hit(t, INTENS))) return "interpretacion";
+  return "hecho";
+}
+function sentFrame(s) {
+  const tk = tokenize(s); let best = "ninguno", bn = 0;
+  for (const k of Object.keys(FRAMES)) { const n = tk.filter(t => hit(t, FRAMES[k].s)).length; if (n > bn) { bn = n; best = k; } }
+  return best;
+}
+const SRC_RE = /(seg[uú]n|datos? d|informe|\bine\b|banco central|\bcep\b|cadem|encuesta|estudio|cifras? d|ministerio|servicio|bolet[ií]n|fuente|registro|subsecretar|superintendencia|oficial)/i;
+function numbersIn(text) {
+  return sentences(text).filter(s => {
+    const t = s.replace(/\b(19|20)\d{2}\b/g, "").replace(/\b\d{1,2} de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/gi, "");
+    return /\d/.test(t);
+  }).map(s => ({ s, sourced: SRC_RE.test(s) || tokenize(s).some(t => ATTR.includes(t)) }));
+}
+function quotesNoAttr(text) {
+  const ss = sentences(text), out = [];
+  ss.forEach((s, i) => {
+    if (!/[«“"]/.test(s)) return;
+    const w = [ss[i - 1] || "", s, ss[i + 1] || ""].join(" ");
+    if (!(/\bseg[uú]n\b/i.test(w) || tokenize(w).some(t => ATTR.includes(t)))) out.push(s);
+  });
+  return out;
+}
+function titleVsBody(a) {
+  const title = a.title || "", tk = Object.entries(a.titleFrames || {}).sort((x, y) => y[1].length - x[1].length)[0];
+  const tkey = tk && tk[1].length ? tk[0] : null, bkey = a.dominant.key;
+  return { title, tk: tkey, bk: bkey, match: !!tkey && tkey === bkey, intens: tokenize(title).filter(t => hit(t, INTENS)) };
+}
+function toneByActor(text, acts) {
+  const ss = sentences(text);
+  return acts.slice(0, 8).map(([name]) => {
+    const low = name.toLowerCase(), hs = ss.filter(s => s.toLowerCase().includes(low));
+    let pos = 0, neg = 0; const ev = new Map();
+    hs.forEach(s => tokenize(s).forEach(t => { if (hit(t, POS)) { pos++; ev.set(t, (ev.get(t) || 0) + 1); } else if (hit(t, NEG)) { neg++; ev.set(t, (ev.get(t) || 0) + 1); } }));
+    return { name, n: hs.length, pos, neg, balance: pos + neg ? +((pos - neg) / (pos + neg)).toFixed(2) : null, words: topN(ev, 5) };
+  });
+}
+function kappa(x, y) {
+  const n = x.length; if (!n) return { po: null, kappa: null };
+  let agree = 0; const cx = {}, cy = {};
+  for (let i = 0; i < n; i++) { if (x[i] === y[i]) agree++; cx[x[i]] = (cx[x[i]] || 0) + 1; cy[y[i]] = (cy[y[i]] || 0) + 1; }
+  const po = agree / n; let pe = 0; for (const k in cx) pe += (cx[k] / n) * ((cy[k] || 0) / n);
+  return { po: +po.toFixed(3), kappa: pe >= 1 ? (po === 1 ? 1 : null) : +((po - pe) / (1 - pe)).toFixed(3) };
+}
+function alphaNominal(units) {
+  const o = {}; let n = 0;
+  units.forEach(u => { const m = u.length; if (m < 2) return; n += m; for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) if (i !== j) { const key = u[i] + "\u0001" + u[j]; o[key] = (o[key] || 0) + 1 / (m - 1); } });
+  if (n < 2) return null;
+  const nc = {}; let Do = 0;
+  for (const key in o) { const [c, k] = key.split("\u0001"); nc[c] = (nc[c] || 0) + o[key]; if (c !== k) Do += o[key]; }
+  let De = 0; const cs = Object.keys(nc);
+  for (const c of cs) for (const k of cs) if (c !== k) De += nc[c] * nc[k] / (n - 1);
+  return De === 0 ? null : +(1 - Do / De).toFixed(3);
+}
+function lgamma(z) {
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < .5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - lgamma(1 - z);
+  z -= 1; let x = c[0]; for (let i = 1; i < 9; i++) x += c[i] / (z + i);
+  const t = z + 7.5; return .5 * Math.log(2 * Math.PI) + (z + .5) * Math.log(t) - t + Math.log(x);
+}
+function gammaQ(a, x) {
+  if (x <= 0) return 1;
+  if (x < a + 1) { let ap = a, sum = 1 / a, del = sum; for (let n = 0; n < 300; n++) { ap++; del *= x / ap; sum += del; if (Math.abs(del) < Math.abs(sum) * 1e-13) break; } return Math.max(0, 1 - sum * Math.exp(-x + a * Math.log(x) - lgamma(a))); }
+  let b = x + 1 - a, c = 1e300, d = 1 / b, h = d;
+  for (let i = 1; i < 300; i++) { const an = -i * (i - a); b += 2; d = an * d + b; if (Math.abs(d) < 1e-300) d = 1e-300; c = b + an / c; if (Math.abs(c) < 1e-300) c = 1e-300; d = 1 / d; const del = d * c; h *= del; if (Math.abs(del - 1) < 1e-13) break; }
+  return Math.exp(-x + a * Math.log(x) - lgamma(a)) * h;
+}
+function chi2Test(table) {
+  let t = table.filter(r => r.reduce((s, v) => s + v, 0) > 0);
+  if (t.length < 2) return null;
+  const cols = t[0].map((_, j) => j).filter(j => t.some(r => r[j] > 0)); t = t.map(r => cols.map(j => r[j]));
+  if (cols.length < 2) return null;
+  const rs = t.map(r => r.reduce((s, v) => s + v, 0)), cs = cols.map((_, j) => t.reduce((s, r) => s + r[j], 0)), N = rs.reduce((s, v) => s + v, 0);
+  let chi = 0, low = 0;
+  t.forEach((r, i) => r.forEach((v, j) => { const e = rs[i] * cs[j] / N; if (e < 5) low++; chi += (v - e) * (v - e) / e; }));
+  const df = (t.length - 1) * (cols.length - 1);
+  return { chi2: +chi.toFixed(2), df, p: gammaQ(df / 2, chi / 2), V: +Math.sqrt(chi / (N * Math.min(t.length - 1, cols.length - 1))).toFixed(3), N, lowShare: low / (t.length * cols.length) };
+}
+function erf(x) { const s = x < 0 ? -1 : 1; x = Math.abs(x); const t = 1 / (1 + 0.3275911 * x); return s * (1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x)); }
+const normCdf = z => .5 * (1 + erf(z / Math.SQRT2));
+function twoProp(p1, n1, p2, n2) {
+  p1 /= 100; p2 /= 100; if (!(n1 > 0 && n2 > 0) || p1 < 0 || p1 > 1 || p2 < 0 || p2 > 1) return null;
+  const m1 = 1.96 * Math.sqrt(p1 * (1 - p1) / n1) * 100, m2 = 1.96 * Math.sqrt(p2 * (1 - p2) / n2) * 100, pp = (p1 * n1 + p2 * n2) / (n1 + n2), se = Math.sqrt(pp * (1 - pp) * (1 / n1 + 1 / n2));
+  const z = se ? (p1 - p2) / se : 0;
+  return { diff: +((p1 - p2) * 100).toFixed(2), m1: +m1.toFixed(2), m2: +m2.toFixed(2), z: +z.toFixed(2), p: 2 * (1 - normCdf(Math.abs(z))) };
+}
+function spearman(x, y) {
+  const rank = v => { const idx = v.map((a, i) => [a, i]).sort((p, q) => p[0] - q[0]), r = Array(v.length); let i = 0; while (i < idx.length) { let j = i; while (j + 1 < idx.length && idx[j + 1][0] === idx[i][0]) j++; const rk = (i + j) / 2 + 1; for (let k = i; k <= j; k++) r[idx[k][1]] = rk; i = j + 1; } return r; };
+  const a = rank(x), b = rank(y), n = a.length, ma = a.reduce((s, v) => s + v, 0) / n, mb = b.reduce((s, v) => s + v, 0) / n;
+  let sab = 0, saa = 0, sbb = 0; for (let i = 0; i < n; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; }
+  return saa && sbb ? +(sab / Math.sqrt(saa * sbb)).toFixed(2) : null;
+}
+function vocabHash() {
+  const s = JSON.stringify([Object.keys(FRAMES).map(k => FRAMES[k].s), FIELDS, POS, NEG, HEDGE, INTENS, ATTR]); let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(16).toUpperCase().padStart(8, "0");
+}
+
+if (typeof module !== "undefined") module.exports = { sentKind, sentFrame, numbersIn, quotesNoAttr, titleVsBody, toneByActor, kappa, alphaNominal, chi2Test, twoProp, spearman, vocabHash, applyVocab, highlightHtml, frameSentences, voicesOf, readDocxText, analyze, kwic, cleanMd, FRAMES, FIELDS, svgChart, makeZip, makeXlsx, makeDocx, mdToBlocks, mdToHtml, autoAnalysis, buildPrompt, csvSemi, TH_UI, TH_EXP };
 
 /* ============ INTERFAZ ============ */
 const DEMO_T = "El desempleo alcanzó un 10% y la crisis económica volvió a tensionar al gobierno. El ministro del Trabajo afirmó que el Ejecutivo presentará un proyecto de ley para apoyar a los trabajadores afectados. La oposición criticó duramente la gestión y exigió explicaciones por el aumento de la inflación y la caída de la inversión.\n\nSegún fuentes cercanas al gabinete, el presidente evalúa cambios en el equipo económico. «Hay un error de diagnóstico y el gobierno debe asumir su responsabilidad», señaló un senador de oposición. El ministro de Hacienda defendió el presupuesto y aseguró que el gasto público crece pese a la recesión.\n\nMientras tanto, miles de familias enfrentan la incertidumbre: vecinos de Talca contaron que perdieron su trabajo en el último trimestre y temen no poder pagar sus deudas. Organizaciones de derechos laborales advirtieron que la situación podría empeorar y pidieron un acuerdo amplio en el Congreso. La votación del proyecto está prevista para la próxima semana y podría marcar la agenda legislativa de enero.\n\nLos economistas consultados señalaron que el crecimiento sería menor al proyectado y que el Banco Central podría mantener la tasa de interés. El tribunal constitucional también revisa un requerimiento sobre las glosas del presupuesto, un procedimiento que el gobierno califica como grave y que la oposición considera legítimo.";
@@ -845,7 +948,8 @@ function init() {
   const esc = sx;
   const LS = { get: k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const state = { docs: [], texts: [], sel: "all", tab: "resumen", kw: "", ai: {}, hide: {}, focus: "", cfgs: {}, cmpA: "", cmpB: "" };
+  const state = { docs: [], texts: [], sel: "all", tab: "resumen", kw: "", ai: {}, hide: {}, focus: "", cfgs: {}, cmpA: "", cmpB: "", codDoc: "", cod2: false, agenda: {}, agendaSrc: "" };
+  const newMeta = () => ({ autor: "", seccion: "", actualiz: "", acceso: "Libre", check: {}, cod: { c1: {}, c2: {} }, captura: new Date().toLocaleDateString("es-CL") });
   let vocabVer = 0, voc = {}; try { voc = JSON.parse(LS.get("destrata_voc") || "{}"); } catch (e) { voc = {}; } applyVocab(voc);
   const memo = new Map();
 
@@ -971,20 +1075,20 @@ function init() {
     const btn = $("#go"); btn.disabled = true; btn.classList.add("busy"); btn.textContent = "Analizando…";
     const st = $("#status"); st.innerHTML = "";
     $("#welcome").style.display = "none"; $("#results").style.display = "block"; $("#view").innerHTML = skeleton();
-    const old = new Map(state.docs.map(d => [metaKey(d), { tipo: d.tipo, grupo: d.grupo, fecha: d.fecha, notas: d.notas }]));
+    const old = new Map(state.docs.map(d => [metaKey(d), { tipo: d.tipo, grupo: d.grupo, fecha: d.fecha, notas: d.notas, autor: d.autor, seccion: d.seccion, actualiz: d.actualiz, acceso: d.acceso, check: d.check, captura: d.captura }]));
     const docs = [], worker = $("#proxy").value.trim();
     await Promise.all(urls.map(async u => {
       const chip = document.createElement("div"); chip.className = "chip"; chip.innerHTML = '<i class="spin"></i><span>' + esc(u) + "</span>"; st.appendChild(chip);
       try {
         const a = await fetchArticle(u, worker);
-        docs.push({ medio: medioDe(u), url: u, date: a.date, tipo: "Noticia", grupo: "", fecha: (a.date || "").slice(0, 10), notas: "", a: analyze(a.text, a.title) });
+        docs.push({ medio: medioDe(u), url: u, date: a.date, tipo: "Noticia", grupo: "", fecha: (a.date || "").slice(0, 10), notas: "", ...newMeta(), a: analyze(a.text, a.title) });
         chip.className = "chip ok"; chip.innerHTML = "<span>✓ " + esc(medioDe(u)) + " · " + esc(a.title || u) + "</span>";
       } catch (e) {
         chip.className = "chip err"; chip.title = e.message;
         chip.innerHTML = "<span><b>" + esc(u) + "</b><br>" + esc(friendly(e.message)) + '</span><button class="btn small ghost" data-paste="' + esc(u) + '">Pegar el texto</button>';
       }
     }));
-    state.texts.forEach(t => docs.push({ medio: t.medio, url: t.url, date: "", tipo: t.tipo || "Noticia", grupo: "", fecha: "", notas: "", a: analyze(t.text, t.title) }));
+    state.texts.forEach(t => docs.push({ medio: t.medio, url: t.url, date: "", tipo: t.tipo || "Noticia", grupo: "", fecha: "", notas: "", ...newMeta(), a: analyze(t.text, t.title) }));
     docs.forEach((d, i) => { d.id = "d" + i; const o = old.get(metaKey(d)); if (o) Object.assign(d, o); });
     state.docs = docs; memo.clear();
     btn.disabled = false; btn.classList.remove("busy"); btn.textContent = "Analizar"; running = false;
@@ -1141,10 +1245,11 @@ function init() {
     h += '<div class="card sec"><h3>Métricas</h3><div class="tw"><table><tr><th>Medio</th><th>Tipo</th><th>Palabras</th><th>Encuadre predominante</th><th>Atribuciones</th><th>Citas</th><th>Fuentes anónimas</th><th>Balance</th></tr>' + ds.map(d => "<tr><td>" + esc(d.medio) + "</td><td>" + esc(d.tipo) + "</td><td>" + d.a.stats.palabras + "</td><td>" + FRAMES[d.a.dominant.key].n + "</td><td>" + d.a.sources.nAtrib + "</td><td>" + d.a.sources.citas + "</td><td>" + d.a.sources.anonimas + "</td><td>" + d.a.lang.balance + "</td></tr>").join("") + "</table></div></div>";
     const sets = ds.map(d => new Set(d.a.freq.slice(0, 40).map(x => x[0])));
     h += '<div class="card sec"><h3>Vocabulario propio de cada medio</h3><p class="lead">Términos del top 40 que no aparecen en el top 40 de los demás.</p>' + ds.map((d, i) => "<p><b>" + esc(d.medio) + ":</b> " + ([...sets[i]].filter(w => sets.every((s, j) => j === i || !s.has(w))).slice(0, 14).map(w => '<span class="tag">' + esc(w) + "</span>").join("") || '<span class="hint">sin términos exclusivos</span>') + "</p>").join("") + "</div>";
+    h += chiHtml(ds);
     return h;
   }
   function viewDescargas() {
-    const items = [["docx", "Informe completo (Word)", "Índice con enlaces, tablas, gráficos y análisis"], ["xlsx_pal", "Palabras (Excel)", "Frecuencias por palabra y por medio, en celdas ordenadas"], ["xlsx_doc", "Documentos (Excel)", "Métricas, encuadres, voces y notas por medio"], ["json", "Datos completos (JSON)", "Todo el análisis estructurado"], ["png", "Gráficos (ZIP de PNG)", "Todos los gráficos de la selección"], ["zip", "Paquete completo (ZIP)", "Word, Excel, CSV, JSON y gráficos"]];
+    const items = [["docx", "Informe completo (Word)", "Índice con enlaces, tablas, gráficos y análisis"], ["xlsx_pal", "Palabras (Excel)", "Frecuencias por palabra y por medio, en celdas ordenadas"], ["xlsx_doc", "Documentos (Excel)", "Métricas, encuadres, voces y notas por medio"], ["json", "Datos completos (JSON)", "Todo el análisis estructurado"], ["png", "Gráficos (ZIP de PNG)", "Todos los gráficos de la selección"], ["ficha", "Ficha de método (Word)", "Procedimiento, vocabulario, fiabilidad y límites, para citar tu método"], ["zip", "Paquete completo (ZIP)", "Word, Excel, CSV, JSON y gráficos"]];
     return head("Descargas", "Archivos listos para citar, analizar o adjuntar a tu trabajo.") + '<div class="card"><div class="dl">' + items.map(i => '<button data-dl="' + i[0] + '"><b>' + i[1] + "</b><span>" + i[2] + "</span></button>").join("") + '</div><div class="row" style="margin-top:16px"><button class="btn ghost small" data-open-settings="informe">Personalizar el informe</button></div></div>' +
       '<div class="card sec"><h3>Sesión de trabajo</h3><p class="lead">Guarda tu análisis, con notas, grupos y análisis con IA, para retomarlo otro día.</p><div class="row"><button class="btn small" data-session="save">Guardar sesión</button><button class="btn ghost small" data-session="open">Abrir sesión…</button></div></div>';
   }
@@ -1178,8 +1283,153 @@ function init() {
     const j = await r.json().catch(() => ({})); if (!r.ok || j.error) throw new Error(j.error || "HTTP " + r.status); return j.text;
   }
 
+  /* ---------- v6: rigor, codificación y opinión pública ---------- */
+  const CHECKS = ["Cita al menos una fuente primaria (documento, dato oficial o testigo directo)", "Da voz a más de una parte o a la contraparte", "Las cifras indican su origen y fecha", "El titular es coherente con el cuerpo de la nota", "Distingue hechos de opiniones", "Identifica autor y fecha de publicación", "Las fuentes anónimas están justificadas (o no hay)", "Entrega contexto y antecedentes suficientes"];
+  const KIND_N = { hecho: "Hecho o descripción", declaracion: "Declaración atribuida", interpretacion: "Valoración o interpretación" };
+  const KIND_C = { hecho: "#0a84ff", declaracion: "#30d158", interpretacion: "#ff9f0a" };
+  const rigMemo = new WeakMap();
+  function rig(d) {
+    if (rigMemo.has(d.a)) return rigMemo.get(d.a);
+    const ss = sentences(d.a.text), kinds = { hecho: 0, declaracion: 0, interpretacion: 0 };
+    ss.forEach(s => kinds[sentKind(s)]++);
+    const r = { n: ss.length, kinds, nums: numbersIn(d.a.text), qs: quotesNoAttr(d.a.text), tvb: titleVsBody(d.a) };
+    rigMemo.set(d.a, r); return r;
+  }
+  const pct = (x, n) => n ? Math.round(x / n * 100) : 0;
+  const score = d => CHECKS.reduce((s, _, i) => s + (d.check && d.check[i] ? 1 : 0), 0);
+  const fname = k => k === "ninguno" ? "Ninguno" : k ? FRAMES[k].n : "sin vocabulario de encuadre";
+  function chkHint(d, r, i) {
+    const a = d.a;
+    if (i === 0) return a.sources.nAtrib ? a.sources.nAtrib + " atribuciones detectadas" : "No se detectaron verbos de atribución";
+    if (i === 1) return a.voices.length > 1 ? "Voces de " + a.voices.length + " sectores: " + a.voices.map(x => x[0]).join(", ") : "Solo " + a.voices.length + " sector con voz";
+    if (i === 2) return r.nums.length ? r.nums.filter(x => !x.sourced).length + " de " + r.nums.length + " oraciones con cifras no nombran fuente" : "No se detectaron cifras";
+    if (i === 3) { const t = r.tvb; if (!t.title) return "Sin titular para comparar"; return (t.match ? "Titular y cuerpo comparten encuadre (" + fname(t.bk) + ")" : "Titular: " + fname(t.tk) + " · Cuerpo: " + fname(t.bk)) + (t.intens.length ? " · intensificadores en el titular: " + t.intens.join(", ") : ""); }
+    if (i === 4) return pct(r.kinds.interpretacion, r.n) + "% de las oraciones tiene carga valorativa";
+    if (i === 5) return d.autor || d.fecha ? "" : "Completa autor y fecha en la ficha de fuente";
+    if (i === 6) return a.sources.anonimas + " referencias a fuentes anónimas";
+    return "";
+  }
+  function viewRigor(ds) {
+    let h = head("Rigor periodístico", "Revisa la solidez de cada nota: fuentes, cifras, citas y coherencia del titular. La lista la completas tú; el programa señala dónde mirar.");
+    if (ds.length > 1) h += '<div class="card"><h3>Resumen de verificación</h3><div class="tw"><table><tr><th>Medio</th><th>Lista</th><th>Declaraciones</th><th>Cifras sin fuente</th><th>Citas sin atribución</th></tr>' + ds.map(d => { const r = rig(d); return "<tr><td>" + esc(d.medio) + "</td><td id='scs_" + d.id + "'>" + score(d) + " / " + CHECKS.length + "</td><td>" + pct(r.kinds.declaracion, r.n) + "%</td><td>" + r.nums.filter(x => !x.sourced).length + " de " + r.nums.length + "</td><td>" + r.qs.length + "</td></tr>"; }).join("") + "</table></div></div>";
+    h += ds.map(d => {
+      const r = rig(d), k = r.kinds;
+      return '<div class="card sec"><span class="badge" style="background:#0a84ff">' + esc(d.medio) + "</span> <b>" + esc(d.a.title || "Sin titular") + "</b>" +
+        '<h3 style="margin-top:14px">Ficha de la fuente</h3><div class="meta"><label>Autor/a<input type="text" data-meta="autor" data-id="' + d.id + '" value="' + esc(d.autor) + '" placeholder="Nombre o agencia"></label><label>Sección<input type="text" data-meta="seccion" data-id="' + d.id + '" value="' + esc(d.seccion) + '" placeholder="Ej.: Política"></label><label>Última actualización<input type="date" data-meta="actualiz" data-id="' + d.id + '" value="' + esc(d.actualiz) + '"></label><label>Acceso<select data-meta="acceso" data-id="' + d.id + '">' + ["Libre", "Pago", "Con registro"].map(t => "<option" + (t === d.acceso ? " selected" : "") + ">" + t + "</option>").join("") + "</select></label></div>" +
+        '<p class="hint" style="margin:8px 0 0">Capturado por DESTRATA el ' + esc(d.captura) + (d.url ? ' · <a target="_blank" rel="noopener" href="' + esc(d.url) + '">fuente original ↗</a>' : "") + "</p>" +
+        '<h3 style="margin-top:16px">Hecho, declaración o valoración</h3><div style="display:flex;height:16px;border-radius:9px;overflow:hidden;margin:6px 0">' + Object.keys(KIND_N).map(x => '<div title="' + KIND_N[x] + ": " + k[x] + ' oraciones" style="width:' + pct(k[x], r.n) + "%;background:" + KIND_C[x] + '"></div>').join("") + '</div><div class="legend" style="font-size:13px">' + Object.keys(KIND_N).map(x => '<span class="tag" style="background:' + KIND_C[x] + '22"><b>' + pct(k[x], r.n) + "%</b> " + KIND_N[x] + " (" + k[x] + ")</span>").join("") + '</div><p class="hint" style="margin:6px 0 0">Clasificación automática por indicios (verbos de atribución, comillas, palabras valorativas). Es una guía: confirma leyendo.</p>' +
+        '<h3 style="margin-top:16px">Lista de verificación <span class="badge" style="background:#30d158" id="sc_' + d.id + '">' + score(d) + " / " + CHECKS.length + "</span></h3>" +
+        CHECKS.map((c, i) => { const ht = chkHint(d, r, i); return '<label class="ck" style="align-items:flex-start"><input type="checkbox" data-chk="' + i + '" data-id="' + d.id + '"' + (d.check && d.check[i] ? " checked" : "") + '><span>' + c + (ht ? '<br><span class="hint">Sugerencia: ' + esc(ht) + "</span>" : "") + "</span></label>"; }).join("") +
+        '<details style="margin-top:12px"><summary class="hint" style="cursor:pointer">Cifras (' + r.nums.length + ") y su fuente</summary>" + (r.nums.length ? "<ul class='clean'>" + r.nums.map(x => "<li>" + (x.sourced ? "✓ " : "⚠ sin fuente: ") + esc(x.s) + "</li>").join("") + "</ul>" : '<p class="hint">No se detectaron cifras.</p>') + "</details>" +
+        '<details style="margin-top:8px"><summary class="hint" style="cursor:pointer">Citas textuales sin atribución clara (' + r.qs.length + ")</summary>" + (r.qs.length ? r.qs.map(s => "<blockquote>" + esc(s) + "</blockquote>").join("") : '<p class="hint">Todas las citas detectadas están cerca de un verbo de atribución.</p>') + "</details></div>";
+    }).join("");
+    return h;
+  }
+
+  /* --- codificación manual --- */
+  const CODOPTS = [...Object.keys(FRAMES), "ninguno"];
+  const codName = k => k === "ninguno" ? "Ninguno" : FRAMES[k] ? FRAMES[k].n : k;
+  function codRows(ds) { const rows = []; ds.forEach(d => sentences(d.a.text).forEach((s, i) => rows.push({ s, d, i, au: sentFrame(s), c1: (d.cod.c1 || {})[i] || null, c2: (d.cod.c2 || {})[i] || null }))); return rows; }
+  function codMetrics(ds) {
+    const rows = codRows(ds), mk = (f, g) => { const p = rows.filter(r => r[f] && r[g]); if (!p.length) return null; return { n: p.length, ...kappa(p.map(r => r[f]), p.map(r => r[g])) }; };
+    return { rows, n1: rows.filter(r => r.c1).length, n2: rows.filter(r => r.c2).length, a1: mk("au", "c1"), a2: mk("au", "c2"), h12: mk("c1", "c2"), alpha: alphaNominal(rows.filter(r => r.c1 && r.c2).map(r => [r.c1, r.c2])) };
+  }
+  const kapName = k => k == null ? "—" : k < 0 ? "peor que el azar" : k <= .2 ? "leve" : k <= .4 ? "discreto" : k <= .6 ? "moderado" : k <= .8 ? "sustancial" : "casi perfecto";
+  const alpName = a => a == null ? "—" : a >= .8 ? "fiable" : a >= .667 ? "provisional (se admite para conclusiones tentativas)" : "no fiable";
+  function codMetricsHtml(m) {
+    if (!m.n1) return '<p class="hint" style="margin:0">Aún no hay oraciones codificadas. Elige un encuadre en la columna «Mi código».</p>';
+    const row = (l, x) => x ? "<tr><td>" + l + "</td><td>" + x.n + "</td><td>" + Math.round(x.po * 100) + "%</td><td>" + (x.kappa == null ? "—" : x.kappa) + "</td><td>" + kapName(x.kappa) + "</td></tr>" : "";
+    let h = '<div class="tw"><table><tr><th>Comparación</th><th>Oraciones</th><th>Acuerdo</th><th>Kappa de Cohen</th><th>Lectura</th></tr>' + row("Automático ↔ codificador 1", m.a1) + row("Automático ↔ codificador 2", m.a2) + row("Codificador 1 ↔ codificador 2", m.h12) + "</table></div>";
+    if (m.alpha != null) h += '<p style="margin:10px 0 0"><b>Alfa de Krippendorff</b> entre codificadores humanos: <b>' + m.alpha + "</b> · " + alpName(m.alpha) + ".</p>";
+    const dis = {}; m.rows.filter(r => r.c1 && r.c1 !== r.au).forEach(r => { const k = r.au + ">" + r.c1; dis[k] = (dis[k] || 0) + 1; });
+    const top = Object.entries(dis).sort((x, y) => y[1] - x[1]).slice(0, 4);
+    if (top.length) h += '<p class="hint" style="margin:10px 0 0">Desacuerdos más frecuentes (automático → tú): ' + top.map(([k, n]) => { const [a, b] = k.split(">"); return codName(a) + " → " + codName(b) + " (" + n + ")"; }).join("; ") + ".</p>";
+    h += '<p class="hint" style="margin:8px 0 0">Referencia: kappa de 0,61 a 0,80 es sustancial y sobre 0,80 casi perfecto (Landis y Koch). Alfa de 0,80 o más es fiable (Krippendorff). Con pocas oraciones, estas cifras son inestables.</p>';
+    return h;
+  }
+  function viewCodificar(ds) {
+    if (!ds.find(d => d.id === state.codDoc)) state.codDoc = ds[0].id;
+    const d = ds.find(x => x.id === state.codDoc), ss = sentences(d.a.text), opt = (v, nm) => '<option value="">—</option>' + CODOPTS.map(k => "<option value=\"" + k + '"' + (k === v ? " selected" : "") + ">" + codName(k) + "</option>").join("");
+    let h = head("Codificar a mano", "Marca tú el encuadre de cada oración y mide cuánto coincide con el análisis automático, y con un segundo codificador si lo hay. Así respaldas tu análisis con una medida de fiabilidad.");
+    h += '<div class="card"><div class="row"><select id="codDoc" aria-label="Documento a codificar">' + ds.map(x => '<option value="' + x.id + '"' + (x.id === d.id ? " selected" : "") + ">" + esc(x.medio) + " · " + esc((x.a.title || "").slice(0, 60)) + "</option>").join("") + '</select><label class="ck" style="margin:0"><input type="checkbox" id="cod2"' + (state.cod2 ? " checked" : "") + "> Segundo codificador</label><button class='btn ghost small' data-codclear='" + d.id + "'>Borrar mi codificación de este texto</button></div>" +
+      '<p class="hint" style="margin:10px 0 0">Una oración puede mencionar varios marcos: elige el que predomina. «Ninguno» si no encaja en ninguno.</p></div>';
+    h += '<div class="card sec"><h3>Fiabilidad</h3><div id="codMetrics"></div></div>';
+    h += '<div class="card sec"><div class="tw"><table class="cod"><tr><th>#</th><th>Oración</th><th>Automático</th><th>Mi código</th>' + (state.cod2 ? "<th>Código 2</th>" : "") + "</tr>" + ss.map((s, i) => {
+      const au = sentFrame(s), c1 = (d.cod.c1 || {})[i] || "", c2 = (d.cod.c2 || {})[i] || "";
+      return "<tr><td>" + (i + 1) + "</td><td style='min-width:260px'>" + esc(s) + "</td><td><span class='tag' style='background:" + (FRAMES[au] ? FRAMES[au].c + "33" : "") + "'>" + codName(au) + "</span></td><td><select data-cod='c1' data-id='" + d.id + "' data-i='" + i + "' aria-label='Mi código oración " + (i + 1) + "'>" + opt(c1) + "</select></td>" + (state.cod2 ? "<td><select data-cod='c2' data-id='" + d.id + "' data-i='" + i + "'>" + opt(c2) + "</select></td>" : "") + "</tr>";
+    }).join("") + "</table></div></div>";
+    return h;
+  }
+  const renderCodMetrics = () => { const el = $("#codMetrics"); if (el) el.innerHTML = codMetricsHtml(codMetrics(docsSel())); };
+
+  /* --- opinión pública --- */
+  const FKEYS = Object.keys(FIELDS);
+  const mediaShare = a => { const tot = FKEYS.reduce((s, k) => s + a.fields[k], 0) || 1; return FKEYS.map(k => +(a.fields[k] / tot * 100).toFixed(1)); };
+  function agCfg(a) {
+    const col = f => FKEYS.map(k => parseFloat(((state.agenda[k] || {})[f] || "").toString().replace(",", ".")) || 0);
+    const pub = col("pub"), red = col("red"), series = [{ name: "Agenda mediática (% del léxico)", color: "#0a84ff", vals: mediaShare(a) }];
+    if (pub.some(Boolean)) series.push({ name: "Agenda pública (%)", color: "#bf5af2", vals: pub });
+    if (red.some(Boolean)) series.push({ name: "Agenda ciudadana o de redes (%)", color: "#30d158", vals: red });
+    return { kind: "group", title: "Agendas comparadas", labels: FKEYS, series };
+  }
+  const opinionMap = a => ({ voces: cfgs(a).voces, agenda: agCfg(a) });
+  function agStat(a) {
+    const ms = mediaShare(a), pairs = FKEYS.map((k, i) => [ms[i], parseFloat(((state.agenda[k] || {}).pub || "").toString().replace(",", "."))]).filter(p => !isNaN(p[1]));
+    if (pairs.length < 4) return "Completa al menos 4 temas de la agenda pública para calcular la correlación entre agendas.";
+    const rho = spearman(pairs.map(p => p[0]), pairs.map(p => p[1]));
+    return "Correlación de rangos (Spearman) entre agenda mediática y pública: <b>ρ = " + rho + "</b> (" + pairs.length + " temas). " + (rho == null ? "" : rho >= .6 ? "Los medios y el público jerarquizan los temas de forma parecida." : rho <= .2 ? "Casi no hay relación: los medios y el público priorizan temas distintos." : "Relación parcial.") + " Con pocos temas, es solo una orientación.";
+  }
+  function pollHtml() {
+    const g = id => parseFloat(($("#" + id).value || "").replace(",", ".")), r = twoProp(g("pP1"), g("pN1"), g("pP2"), g("pN2"));
+    if (!r) return '<span class="hint">Escribe los dos porcentajes (0 a 100) y los tamaños de muestra.</span>';
+    return "<p style='margin:0'>Diferencia: <b>" + r.diff + " puntos</b>. Margen de error al 95%: ±" + r.m1 + " y ±" + r.m2 + " puntos. Valor p = <b>" + (r.p < .001 ? "< 0,001" : r.p.toFixed(3)) + "</b>.</p><p style='margin:6px 0 0'>" + (r.p < .05 ? "<b>La diferencia es estadísticamente significativa</b> (p < 0,05): es poco probable que sea solo azar." : "<b>La diferencia está dentro del margen de error</b>: no se puede afirmar que haya cambio real.") + " Supone muestreo aleatorio simple; las encuestas reales tienen diseños complejos y un error algo mayor.</p>";
+  }
+  function viewOpinion(a, ds) {
+    let h = head("Opinión pública", "Cómo se reparte la palabra, con qué tono se habla de cada actor y cómo se compara la agenda de los medios con la del público.");
+    const tn = toneByActor(a.text, a.actors), tv = a.voices.reduce((s, x) => s + x[1], 0);
+    h += '<div class="card"><h3>Tono por actor y asociaciones (priming)</h3><p class="lead">Balance de las palabras positivas y negativas en las oraciones que nombran a cada actor. Las palabras asociadas muestran con qué atributos se lo vincula.</p>' + (tn.length ? '<div class="tw"><table><tr><th>Actor</th><th>Oraciones</th><th>Balance</th><th>Se asocia a</th></tr>' + tn.map(t => { const b = t.balance, w = b == null ? 0 : Math.abs(b) * 50; return "<tr><td><b>" + esc(t.name) + "</b></td><td>" + t.n + "</td><td style='min-width:150px'>" + (b == null ? "<span class='hint'>sin palabras valorativas</span>" : "<div style='position:relative;height:10px;border-radius:6px;background:color-mix(in srgb,var(--sub) 20%,transparent)'><div style='position:absolute;top:0;bottom:0;border-radius:6px;background:" + (b >= 0 ? "#30d158;left:50%" : "#ff453a;right:50%") + ";width:" + w + "%'></div></div><span class='hint'>" + (b > 0 ? "+" : "") + b + "</span>") + "</td><td>" + (t.words.map(x => '<span class="tag">' + esc(x[0]) + "</span>").join("") || "—") + "</td></tr>"; }).join("") + "</table></div>" : '<p class="hint">No se detectaron actores repetidos.</p>') + '<p class="hint" style="margin:8px 0 0">Heurística léxica: una palabra negativa en la misma oración no implica que se critique al actor. Lee las oraciones antes de concluir.</p></div>';
+    h += '<div class="grid g2 sec">' + chartCard("voces", "Quién habla y quién queda fuera", "Sectores que aparecen junto a verbos de atribución.") +
+      '<div class="card"><h3>Espiral del silencio</h3><p class="lead">Sectores con poca o ninguna voz pueden quedar invisibles en el debate.</p>' + (tv ? "<ul class='clean'>" + VOICE_CATS_NAMES().map(n => { const x = a.voices.find(v => v[0] === n), p = x ? pct(x[1], tv) : 0; return "<li><b>" + esc(n) + ":</b> " + p + "%" + (n !== "Sin clasificar" ? (p === 0 ? " · <span class='warn' style='padding:1px 8px;border:0'>sin voz</span>" : p < 10 ? " · <span class='hint'>presencia baja</span>" : "") : "") + "</li>"; }).join("") + "</ul>" : '<p class="hint">No hay atribuciones para evaluar.</p>') + "</div></div>";
+    h += '<div class="card sec"><h3>Agenda mediática, pública y ciudadana</h3><p class="lead">La agenda mediática se calcula con el léxico de los textos. Ingresa tú el porcentaje de cada tema en la agenda pública (por ejemplo, de una encuesta CEP o Cadem sobre los problemas principales) y, si quieres, en redes u otra fuente.</p>' +
+      '<div class="tw"><table><tr><th>Tema</th><th>Medios (%)</th><th>Público (%)</th><th>Redes u otra (%)</th></tr>' + FKEYS.map((k, i) => "<tr><td>" + esc(k) + "</td><td>" + mediaShare(a)[i] + "</td><td><input type='text' inputmode='decimal' style='padding:6px 10px;width:90px' data-ag='pub' data-f='" + esc(k) + "' value='" + esc((state.agenda[k] || {}).pub || "") + "' aria-label='Agenda pública " + esc(k) + "'></td><td><input type='text' inputmode='decimal' style='padding:6px 10px;width:90px' data-ag='red' data-f='" + esc(k) + "' value='" + esc((state.agenda[k] || {}).red || "") + "' aria-label='Agenda de redes " + esc(k) + "'></td></tr>").join("") + "</table></div>" +
+      '<input type="text" id="agFuente" placeholder="Fuente y fecha de estos datos (ej.: CEP, nov-2026)" style="margin-top:10px" value="' + esc(state.agendaSrc || "") + '"><div class="chartbox" id="c_agenda" style="margin-top:14px"></div><p id="agStat" class="hint" style="margin:8px 0 0"></p></div>';
+    h += '<div class="card sec"><h3>Calculadora de encuestas</h3><p class="lead">¿Un cambio entre dos mediciones, o entre dos grupos, es real o está dentro del margen de error?</p><div class="grid g4"><label class="hint">% medición A<input type="text" inputmode="decimal" id="pP1" placeholder="52"></label><label class="hint">Muestra A (n)<input type="text" inputmode="numeric" id="pN1" placeholder="1000"></label><label class="hint">% medición B<input type="text" inputmode="decimal" id="pP2" placeholder="48"></label><label class="hint">Muestra B (n)<input type="text" inputmode="numeric" id="pN2" placeholder="1000"></label></div><div id="pollOut" style="margin-top:12px"></div></div>';
+    if (dated(ds).length >= 2) h += '<p class="hint sec">La evolución de los encuadres en el tiempo está en la pestaña Comparar.</p>';
+    return h;
+  }
+  const VOICE_CATS_NAMES = () => ["Gobierno y autoridades", "Congreso y partidos", "Expertos y academia", "Organizaciones y sociedad civil", "Empresas y gremios", "Sin clasificar"];
+  const chiHtml = ds => {
+    const FK = Object.keys(FRAMES), r = chi2Test(ds.map(d => FK.map(k => d.a.frames[k].hits)));
+    if (!r) return "";
+    return '<div class="card sec"><h3>¿Las diferencias entre medios son reales?</h3><p style="margin:0">Prueba de chi-cuadrado sobre el uso de vocabulario de cada encuadre: χ² = <b>' + r.chi2 + "</b>, gl = " + r.df + ", p = <b>" + (r.p < .001 ? "< 0,001" : r.p.toFixed(3)) + "</b>, V de Cramér = <b>" + r.V + "</b> (" + (r.V < .1 ? "efecto muy pequeño" : r.V < .3 ? "efecto pequeño o moderado" : "efecto relevante") + ").</p><p class='hint' style='margin:8px 0 0'>" + (r.p < .05 ? "Los medios difieren en cómo reparten el vocabulario de encuadres más de lo que cabría por azar." : "No hay evidencia suficiente de que los medios difieran en sus encuadres.") + " Cuenta palabras, no textos independientes, así que sirve como orientación. " + (r.lowShare > .2 ? "Advertencia: muchas celdas tienen pocos casos, el resultado es poco fiable." : "") + "</p></div>";
+  };
+
+  /* --- ficha de método --- */
+  function fichaBlocks() {
+    const B = [], ds = docsSel(), a = combined(), m = codMetrics(ds), today = new Date().toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" });
+    B.push({ t: "h1", text: "1. Datos del análisis" });
+    B.push({ t: "table", head: ["Dato", "Valor"], widths: [30, 70], rows: [["Fecha del análisis", today], ["Documentos", ds.length + " (" + ds.map(d => d.medio).join(", ") + ")"], ["Palabras analizadas", a.stats.palabras.toLocaleString("es")], ["Versión del vocabulario", vocabHash() + (Object.keys(voc).length ? " (personalizado)" : " (original)")], ["Herramienta", "DESTRATA (análisis léxico en el navegador)"]] });
+    B.push({ t: "h1", text: "2. Procedimiento" });
+    ["Se normaliza el texto y se separa en palabras y oraciones. Las palabras vacías (artículos, preposiciones) se descartan para los conteos.", "Los encuadres se miden contando palabras de listas de vocabulario, inspiradas en los marcos genéricos de Semetko y Valkenburg y de de Vreese. Se informa por mil palabras para poder comparar textos de distinto largo.", "Los campos léxicos son listas temáticas; el análisis semiótico se apoya en frecuencias, n-gramas y concordancias (KWIC).", "Las voces se clasifican por la categoría de palabras más cercana antes de un verbo de atribución (dijo, afirmó, señaló…).", "La clasificación hecho, declaración y valoración usa indicios: comillas y verbos de atribución para declaraciones, y palabras valorativas, de cautela o de intensidad para valoraciones.", "El resumen es extractivo: selecciona oraciones del texto sin reescribirlas."].forEach(t => B.push({ t: "li", text: t }));
+    B.push({ t: "h2", text: "Listas de vocabulario vigentes (raíces)" });
+    B.push({ t: "table", head: ["Encuadre", "Raíces"], widths: [28, 72], rows: Object.keys(FRAMES).map(k => [FRAMES[k].n, FRAMES[k].s.join(", ")]) });
+    B.push({ t: "h1", text: "3. Fiabilidad" });
+    if (m.n1) {
+      const row = (l, x) => x ? [l, x.n, Math.round(x.po * 100) + "%", x.kappa == null ? "—" : x.kappa, kapName(x.kappa)] : null;
+      B.push({ t: "p", text: "Se codificaron a mano **" + m.n1 + "** oraciones" + (m.n2 ? " (**" + m.n2 + "** por un segundo codificador)" : "") + "." });
+      B.push({ t: "table", head: ["Comparación", "Oraciones", "Acuerdo", "Kappa", "Lectura"], widths: [36, 14, 14, 14, 22], rows: [row("Automático y codificador 1", m.a1), row("Automático y codificador 2", m.a2), row("Codificador 1 y 2", m.h12)].filter(Boolean) });
+      if (m.alpha != null) B.push({ t: "p", text: "Alfa de Krippendorff entre codificadores humanos: **" + m.alpha + "** (" + alpName(m.alpha) + ")." });
+    } else B.push({ t: "p", text: "No se realizó codificación manual de contraste. Los resultados automáticos no han sido validados con codificadores humanos." });
+    B.push({ t: "h1", text: "4. Límites" });
+    ["El análisis detecta indicios léxicos; no demuestra intenciones editoriales ni efectos en la audiencia.", "Una palabra puede usarse con sentido distinto al de su lista (ironía, negación, citas).", "Con textos de menos de 250 palabras, los porcentajes son poco estables.", "Los textos se leyeron de páginas web y pueden estar incompletos o haber cambiado después de la captura.", "La clasificación por sector de las voces y el tono por actor son aproximaciones."].forEach(t => B.push({ t: "li", text: t }));
+    B.push({ t: "h1", text: "5. Referencias sugeridas" });
+    ["Semetko, H. A. y Valkenburg, P. M. (2000). Framing European politics. Journal of Communication, 50(2).", "de Vreese, C. H. (2005). News framing: Theory and typology. Information Design Journal, 13(1).", "Krippendorff, K. (2018). Content Analysis: An Introduction to Its Methodology (4.ª ed.). Sage.", "Landis, J. R. y Koch, G. G. (1977). The measurement of observer agreement for categorical data. Biometrics, 33(1)."].forEach(t => B.push({ t: "li", text: t }));
+    return B;
+  }
+  const buildFicha = () => makeDocx({ title: "Ficha de método", subtitle: "DESTRATA · " + new Date().toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric" }), blocks: [{ t: "toc" }, ...fichaBlocks()] });
+
   /* ---------- render ---------- */
-  const TABS = [["resumen", "Resumen"], ["lectura", "Lectura"], ["encuadre", "Encuadre"], ["semiotica", "Semiótica"], ["comparar", "Comparar"], ["descargas", "Descargas"]];
+  const TABS = [["resumen", "Resumen"], ["lectura", "Lectura"], ["encuadre", "Encuadre"], ["semiotica", "Semiótica"], ["comparar", "Comparar"], ["opinion", "Opinión"], ["rigor", "Rigor"], ["codificar", "Codificar"], ["descargas", "Descargas"]];
   function renderPills() {
     const gs = groups();
     $("#pills").innerHTML = (state.docs.length > 1 ? '<button class="pill ' + (state.sel === "all" ? "on" : "") + '" data-s="all">Todos</button>' : "") + gs.map(g => '<button class="pill ' + (state.sel === "g:" + g ? "on" : "") + '" data-s="g:' + esc(g) + '">Grupo: ' + esc(g) + "</button>").join("") + state.docs.map(d => '<button class="pill ' + (state.sel === d.id ? "on" : "") + '" data-s="' + d.id + '">' + esc(d.medio) + "</button>").join("");
@@ -1195,11 +1445,16 @@ function init() {
     if (state.tab === "encuadre") { h = viewEncuadre(a, ds); ["encuadres", "actores", "voces", "fuentes_atribucion", "lenguaje"].forEach(k => map[k] = all[k]); }
     if (state.tab === "semiotica") { h = viewSemiotica(a, ds); ["frecuencia_palabras", "campos_lexicos"].forEach(k => map[k] = all[k]); }
     if (state.tab === "comparar") { h = viewComparar(ds); if (ds.length > 1) { map.comparar = cmpCfg(ds); if (dated(ds).length >= 2) map.tiempo = tlCfg(ds); } }
+    if (state.tab === "opinion") { h = viewOpinion(a, ds); map = opinionMap(a); }
+    if (state.tab === "rigor") h = viewRigor(ds);
+    if (state.tab === "codificar") h = viewCodificar(ds);
     if (state.tab === "descargas") h = viewDescargas();
     const hasAI = ["encuadre", "semiotica"].includes(state.tab) || (state.tab === "comparar" && ds.length > 1);
     if (hasAI) h += aiCardHtml(state.tab);
     const v = $("#view"); v.innerHTML = h; v.classList.remove("swap"); void v.offsetWidth; v.classList.add("swap");
     drawCharts(map); reveal(v); countUp(v); if (hasAI) aiRender(state.tab);
+    if (state.tab === "codificar") renderCodMetrics();
+    if (state.tab === "opinion") { $("#agStat").innerHTML = agStat(a); $("#pollOut").innerHTML = pollHtml(); }
     if (state.tab === "semiotica") { const run = () => { const w = $("#kwIn").value.trim(); state.kw = w; $("#kwOut").innerHTML = w ? kwicHtml(w) : ""; }; $("#kwGo").onclick = run; $("#kwIn").onkeydown = e => { if (e.key === "Enter") run(); }; if (state.kw) run(); }
   }
   const switchTab = t => { state.tab = t; render(); };
@@ -1217,7 +1472,7 @@ function init() {
     if ((x = c("[data-kw]"))) { if (state.tab !== "semiotica") return; state.kw = x.dataset.kw; $("#kwIn").value = state.kw; $("#kwGo").click(); $("#kwIn").scrollIntoView({ behavior: "smooth", block: "center" }); return; }
     if ((x = c("[data-png]"))) { const id = x.dataset.png, cfg = state.cfgs[id]; if (cfg) svgToPng(svgChart(cfg, TH_EXP, true)).then(u => { dlDataUrl(u, id + ".png"); toast("Gráfico descargado"); }); return; }
     if ((x = c("[data-rm]"))) { const i = +x.dataset.rm, rem = state.texts.splice(i, 1)[0]; refreshTxt(); toast("Texto quitado", { action: "Deshacer", onAction: () => { state.texts.splice(i, 0, rem); refreshTxt(); }, ms: 6000 }); return; }
-    if ((x = c("[data-re]"))) { const d = state.docs.find(z => z.id === x.dataset.re), v = document.getElementById("ed_" + d.id).value.trim(); if (v.split(/\s+/).length < 30) return toast("El texto es muy corto.", { err: true }); d.a = analyze(v, d.a.title); memo.clear(); render(); toast("Texto reanalizado"); return; }
+    if ((x = c("[data-re]"))) { const d = state.docs.find(z => z.id === x.dataset.re), v = document.getElementById("ed_" + d.id).value.trim(); if (v.split(/\s+/).length < 30) return toast("El texto es muy corto.", { err: true }); d.a = analyze(v, d.a.title); d.cod = { c1: {}, c2: {} }; memo.clear(); render(); toast("Texto reanalizado (la codificación manual de este texto se reinició)"); return; }
     if ((x = c("[data-dl]"))) { download(x.dataset.dl); return; }
     if ((x = c("[data-paste]"))) { setMode("text"); $("#tMedio").value = medioDe(x.dataset.paste); $("#tMedio").focus(); $("#paneText").scrollIntoView({ behavior: "smooth", block: "center" }); toast("Pega el texto de la nota y presiona «Añadir»"); return; }
     if ((x = c("[data-open-settings]"))) { openSettings(x.dataset.openSettings); return; }
@@ -1235,10 +1490,28 @@ function init() {
     if (e.altKey && (e.key === "ArrowRight" || e.key === "ArrowLeft") && state.docs.length) { e.preventDefault(); const i = TABS.findIndex(t => t[0] === state.tab), n = (i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length; switchTab(TABS[n][0]); }
   });
 
+  document.addEventListener("change", e => {
+    const t = e.target;
+    if (t.matches && t.matches("[data-chk]")) { const d = state.docs.find(z => z.id === t.dataset.id); d.check = d.check || {}; d.check[t.dataset.chk] = t.checked ? 1 : 0; const s = score(d); $("#sc_" + d.id).textContent = s + " / " + CHECKS.length; const c = document.getElementById("scs_" + d.id); if (c) c.textContent = s + " / " + CHECKS.length; return; }
+    if (t.matches && t.matches("[data-cod]")) { const d = state.docs.find(z => z.id === t.dataset.id); d.cod = d.cod || { c1: {}, c2: {} }; const c = d.cod[t.dataset.cod]; if (t.value) c[t.dataset.i] = t.value; else delete c[t.dataset.i]; renderCodMetrics(); return; }
+    if (t.id === "codDoc") { state.codDoc = t.value; render(); return; }
+    if (t.id === "cod2") { state.cod2 = t.checked; render(); return; }
+  });
+  document.addEventListener("input", e => {
+    const t = e.target;
+    if (t.matches && t.matches("[data-ag]")) { const a = combined(); (state.agenda[t.dataset.f] = state.agenda[t.dataset.f] || {})[t.dataset.ag] = t.value; drawCharts(opinionMap(a)); $("#agStat").innerHTML = agStat(a); return; }
+    if (t.id === "agFuente") { state.agendaSrc = t.value; return; }
+    if (/^pP[12]$|^pN[12]$/.test(t.id || "")) $("#pollOut").innerHTML = pollHtml();
+  });
+  document.addEventListener("click", e => {
+    const x = e.target.closest && e.target.closest("[data-codclear]");
+    if (x) { const d = state.docs.find(z => z.id === x.dataset.codclear); d.cod = { c1: {}, c2: {} }; render(); toast("Codificación borrada"); }
+  });
+
   /* ---------- ajustes ---------- */
-  const REP_DEF = { titulo: "Informe de análisis de prensa", autor: "", inst: "", ramo: "", secs: { resumen: 1, detalle: 1, encuadre: 1, semiotica: 1, comparar: 1, metodo: 1 } };
+  const REP_DEF = { titulo: "Informe de análisis de prensa", autor: "", inst: "", ramo: "", secs: { resumen: 1, detalle: 1, encuadre: 1, semiotica: 1, comparar: 1, rigor: 1, opinion: 1, metodo: 1 } };
   let rep = Object.assign({}, REP_DEF); try { const r = JSON.parse(LS.get("destrata_rep") || "{}"); rep = { ...REP_DEF, ...r, secs: { ...REP_DEF.secs, ...(r.secs || {}) } }; } catch (e) {}
-  const SECN = { resumen: "Resumen ejecutivo", detalle: "Detalle por documento", encuadre: "Encuadre periodístico", semiotica: "Análisis semiótico y léxico", comparar: "Comparación entre medios", metodo: "Nota metodológica" };
+  const SECN = { resumen: "Resumen ejecutivo", detalle: "Detalle por documento", encuadre: "Encuadre periodístico", semiotica: "Análisis semiótico y léxico", comparar: "Comparación entre medios", rigor: "Rigor periodístico", opinion: "Opinión pública", metodo: "Nota metodológica" };
   const voKeys = () => [...Object.keys(FRAMES).map(k => ["f:" + k, "Encuadre · " + FRAMES[k].n]), ...Object.keys(FIELDS).map(k => ["g:" + k, "Campo léxico · " + k])];
   function fillVoc() { const v = $("#vocSel").value, cur = v[0] === "f" ? FRAMES[v.slice(2)].s : FIELDS[v.slice(2)]; $("#vocTxt").value = cur.join(", "); }
   function buildSettings() {
@@ -1284,15 +1557,15 @@ function init() {
   }
   function documentosXlsx() {
     const FK = Object.keys(FRAMES), docs = docsSel();
-    const H = ["Medio", "Titular", "Tipo de texto", "Grupo o hecho", "Fecha", "Enlace", "Palabras", "Oraciones", "Diversidad léxica (TTR)", "Encuadre predominante", ...FK.map(k => FRAMES[k].n + " (por mil)"), "Verbos de atribución", "Citas textuales", "Fuentes anónimas", "Balance de valoración", "Voces principales", "Actores principales", "Palabras clave", "Resumen", "Mis notas"];
+    const H = ["Medio", "Titular", "Tipo de texto", "Grupo o hecho", "Fecha", "Enlace", "Palabras", "Oraciones", "Diversidad léxica (TTR)", "Encuadre predominante", ...FK.map(k => FRAMES[k].n + " (por mil)"), "Verbos de atribución", "Citas textuales", "Fuentes anónimas", "Balance de valoración", "Voces principales", "Actores principales", "Palabras clave", "Autor/a", "Sección", "Acceso", "Lista de verificación (de 8)", "Declaraciones (%)", "Valoraciones (%)", "Resumen", "Mis notas"];
     const dec = H.map((h, i) => /\(por mil\)|TTR|Balance/.test(h) ? i : -1).filter(i => i >= 0), wrap = ["Titular", "Enlace", "Voces principales", "Actores principales", "Palabras clave", "Resumen", "Mis notas"].map(n => H.indexOf(n));
-    const r1 = docs.map(d => [d.medio, d.a.title || "Sin titular", ...meta(d), d.url || "", d.a.stats.palabras, d.a.stats.oraciones, d.a.stats.ttr, FRAMES[d.a.dominant.key].n, ...FK.map(k => d.a.frames[k].permil), d.a.sources.nAtrib, d.a.sources.citas, d.a.sources.anonimas, d.a.lang.balance, d.a.voices.map(x => x[0] + " (" + x[1] + ")").join(", "), d.a.actors.slice(0, 8).map(x => x[0]).join(", "), d.a.freq.slice(0, 12).map(x => x[0]).join(", "), d.a.summary.join(" "), d.notas || ""]);
+    const r1 = docs.map(d => [d.medio, d.a.title || "Sin titular", ...meta(d), d.url || "", d.a.stats.palabras, d.a.stats.oraciones, d.a.stats.ttr, FRAMES[d.a.dominant.key].n, ...FK.map(k => d.a.frames[k].permil), d.a.sources.nAtrib, d.a.sources.citas, d.a.sources.anonimas, d.a.lang.balance, d.a.voices.map(x => x[0] + " (" + x[1] + ")").join(", "), d.a.actors.slice(0, 8).map(x => x[0]).join(", "), d.a.freq.slice(0, 12).map(x => x[0]).join(", "), d.autor || "", d.seccion || "", d.acceso || "", score(d), pct(rig(d).kinds.declaracion, rig(d).n), pct(rig(d).kinds.interpretacion, rig(d).n), d.a.summary.join(" "), d.notas || ""]);
     const r2 = docs.flatMap(d => FK.map(k => [d.medio, FRAMES[k].n, d.a.frames[k].hits, d.a.frames[k].permil, d.a.frames[k].evidence.map(e => e[0] + " (" + e[1] + ")").join(", ")]));
     const r3 = docs.flatMap(d => d.a.actors.map(x => [d.medio, x[0], x[1]]));
     const r4 = docs.flatMap(d => d.a.voices.map(x => [d.medio, x[0], x[1]]));
     return makeXlsx([{ name: "Documentos", header: H, rows: r1, widths: H.map(h => ({ "Titular": 48, "Enlace": 36, "Resumen": 70, "Mis notas": 44, "Voces principales": 36, "Actores principales": 36, "Palabras clave": 36, "Medio": 20, "Encuadre predominante": 26, "Tipo de texto": 20, "Grupo o hecho": 20 }[h] || 14)), decimals: dec, wrap },
       { name: "Encuadres", header: ["Medio", "Encuadre", "Términos", "Por mil palabras", "Términos de evidencia"], rows: r2, widths: [20, 30, 11, 16, 60], decimals: [3], wrap: [4] },
-      { name: "Voces", header: ["Medio", "Sector", "Atribuciones"], rows: r4, widths: [20, 36, 14] }, { name: "Actores", header: ["Medio", "Actor o entidad", "Menciones"], rows: r3, widths: [20, 36, 12] }]);
+      ...(codRows(docs).some(r => r.c1) ? [{ name: "Codificación", header: ["Medio", "N°", "Oración", "Automático", "Codificador 1", "Codificador 2"], rows: codRows(docs).filter(r => r.c1 || r.c2).map(r => [r.d.medio, r.i + 1, r.s, codName(r.au), r.c1 ? codName(r.c1) : "", r.c2 ? codName(r.c2) : ""]), widths: [18, 6, 80, 26, 26, 26], wrap: [2] }] : []), { name: "Voces", header: ["Medio", "Sector", "Atribuciones"], rows: r4, widths: [20, 36, 14] }, { name: "Actores", header: ["Medio", "Actor o entidad", "Menciones"], rows: r3, widths: [20, 36, 12] }]);
   }
   const jsonOut = () => JSON.stringify(docsSel().map(d => { const { freqAll, text, ...r } = d.a; return { medio: d.medio, url: d.url, fecha: d.fecha, tipo: d.tipo, grupo: d.grupo, notas: d.notas, ...r }; }), null, 2);
   async function buildReport() {
@@ -1329,6 +1602,19 @@ function init() {
     await sec("semiotica", "Análisis semiótico y léxico", "semiotica", [["frecuencia_palabras", "Palabras frecuentes"], ["campos_lexicos", "Campos léxicos"]]);
     if (S.semiotica) B.push({ t: "table", head: ["Tipo", "Expresión", "Veces"], widths: [20, 60, 20], rows: [...a.bigrams.map(x => ["Bigrama", x[0], x[1]]), ...a.trigrams.map(x => ["Trigrama", x[0], x[1]])] });
     if (docs.length > 1) { await sec("comparar", "Comparación entre medios", "comparar", [["comparar_medios", "Encuadres por medio"], ["linea_tiempo", "Línea de tiempo"]]); }
+    if (S.rigor) {
+      B.push({ t: "h1", text: ++n + ". Rigor periodístico", pb: true });
+      B.push({ t: "table", head: ["Medio", "Lista (de 8)", "Declaraciones", "Valoraciones", "Cifras sin fuente", "Citas sin atribución", "Acceso"], widths: [16, 12, 14, 14, 16, 16, 12], rows: docs.map(d => { const r = rig(d); return ["**" + d.medio + "**", score(d), pct(r.kinds.declaracion, r.n) + "%", pct(r.kinds.interpretacion, r.n) + "%", r.nums.filter(x => !x.sourced).length + " de " + r.nums.length, r.qs.length, d.acceso]; }) });
+      docs.forEach(d => { const un = CHECKS.map((c, i) => d.check && d.check[i] ? null : c).filter(Boolean); B.push({ t: "h2", text: d.medio }); B.push({ t: "p", text: "Autor/a: " + (d.autor || "sin registrar") + " · Sección: " + (d.seccion || "sin registrar") + " · Capturado: " + d.captura + (d.actualiz ? " · Actualizado: " + d.actualiz : "") }); B.push({ t: "p", text: un.length ? "**Criterios no cumplidos o sin revisar:**" : "Todos los criterios de la lista fueron marcados como cumplidos." }); un.forEach(c => B.push({ t: "li", text: c })); });
+    }
+    if (S.opinion) {
+      B.push({ t: "h1", text: ++n + ". Opinión pública", pb: true });
+      const tn = toneByActor(a.text, a.actors);
+      if (tn.length) B.push({ t: "table", head: ["Actor", "Oraciones", "Balance", "Se asocia a"], widths: [24, 12, 12, 52], rows: tn.map(t => [t.name, t.n, t.balance == null ? "—" : t.balance, t.words.map(x => x[0]).join(", ") || "—"]) });
+      B.push({ t: "p", text: "**Voces:** " + (a.voices.map(x => x[0] + " (" + x[1] + ")").join(", ") || "sin atribuciones detectadas") + "." });
+      const ms = mediaShare(a), any = FKEYS.some(k => (state.agenda[k] || {}).pub || (state.agenda[k] || {}).red);
+      if (any) { B.push({ t: "h2", text: "Agendas comparadas" + (state.agendaSrc ? " (" + state.agendaSrc + ")" : "") }); B.push({ t: "table", head: ["Tema", "Medios (%)", "Público (%)", "Redes u otra (%)"], widths: [37, 21, 21, 21], rows: FKEYS.map((k, i) => [k, ms[i], (state.agenda[k] || {}).pub || "—", (state.agenda[k] || {}).red || "—"]) }); const im = await chartImg(agCfg(a)); B.push({ t: "img", data: im.data, w: im.w, h: im.h, alt: "Agendas comparadas" }); }
+    }
     if (S.metodo) { B.push({ t: "h1", text: ++n + ". Nota metodológica" }); ["El análisis es léxico y automático: cuenta palabras y las asocia con listas de vocabulario. Detecta indicios, no intenciones.", "El resumen es extractivo: selecciona oraciones del texto original sin reescribirlas.", "La clasificación de voces por sector es aproximada y se basa en palabras clave cercanas al verbo de atribución.", "Distingue siempre entre hechos verificables, declaraciones de los protagonistas e interpretaciones.", "Verifica cada hallazgo en la fuente original."].forEach(t => B.push({ t: "li", text: t })); }
     return makeDocx({ title: rep.titulo, subtitle: "DESTRATA · " + today + " · " + docs.map(d => d.medio).join(", "), blocks: B });
   }
@@ -1336,6 +1622,7 @@ function init() {
     const b = $('[data-dl="' + kind + '"]'); if (b) b.classList.add("busy");
     try {
       if (kind === "docx") return dlBlob(await buildReport(), "Informe_DESTRATA.docx");
+      if (kind === "ficha") return dlBlob(buildFicha(), "Ficha_de_metodo_DESTRATA.docx");
       if (kind === "xlsx_pal") return dlBlob(palabrasXlsx(), "Palabras_DESTRATA.xlsx");
       if (kind === "xlsx_doc") return dlBlob(documentosXlsx(), "Documentos_DESTRATA.xlsx");
       if (kind === "json") return dlBlob(new Blob([jsonOut()], { type: "application/json" }), "analisis_DESTRATA.json");
@@ -1343,7 +1630,7 @@ function init() {
       for (const [k, c] of Object.entries(allCfgs())) png.push({ name: "graficos/" + k + ".png", data: (await chartImg(c)).data });
       if (kind === "png") return dlBlob(makeZip(png), "graficos_DESTRATA.zip");
       const a = combined(), N = a.stats.palabras || 1;
-      dlBlob(makeZip([{ name: "Informe_DESTRATA.docx", data: await u8(await buildReport()) }, { name: "Palabras_DESTRATA.xlsx", data: await u8(palabrasXlsx()) }, { name: "Documentos_DESTRATA.xlsx", data: await u8(documentosXlsx()) },
+      dlBlob(makeZip([{ name: "Informe_DESTRATA.docx", data: await u8(await buildReport()) }, { name: "Ficha_de_metodo_DESTRATA.docx", data: await u8(buildFicha()) }, { name: "Palabras_DESTRATA.xlsx", data: await u8(palabrasXlsx()) }, { name: "Documentos_DESTRATA.xlsx", data: await u8(documentosXlsx()) },
         { name: "palabras.csv", data: enc.encode(csvSemi([["Palabra", "Frecuencia", "Por mil"], ...[...a.freqAll.entries()].sort((x, y) => y[1] - x[1]).map(([w, n]) => [w, n, (n / N * 1000).toFixed(2).replace(".", ",")])])) }, { name: "analisis.json", data: enc.encode(jsonOut()) }, ...png]), "DESTRATA_paquete.zip");
     } catch (e) { toast("No se pudo generar el archivo: " + e.message, { err: true, ms: 7000 }); }
     finally { if (b) b.classList.remove("busy"); }
@@ -1351,14 +1638,15 @@ function init() {
 
   /* ---------- sesiones ---------- */
   function saveSession() {
-    const data = { v: 1, saved: new Date().toISOString(), docs: state.docs.map(d => ({ medio: d.medio, url: d.url, date: d.date, tipo: d.tipo, grupo: d.grupo, fecha: d.fecha, notas: d.notas, title: d.a.title, text: d.a.text })), ai: state.ai };
+    const data = { v: 1, saved: new Date().toISOString(), docs: state.docs.map(d => ({ medio: d.medio, url: d.url, date: d.date, tipo: d.tipo, grupo: d.grupo, fecha: d.fecha, notas: d.notas, autor: d.autor, seccion: d.seccion, actualiz: d.actualiz, acceso: d.acceso, check: d.check, cod: d.cod, captura: d.captura, title: d.a.title, text: d.a.text })), ai: state.ai, agenda: state.agenda, agendaSrc: state.agendaSrc };
     dlBlob(new Blob([JSON.stringify(data)], { type: "application/json" }), "sesion_DESTRATA.json");
   }
   $("#sessIn").onchange = async e => {
     const f = e.target.files[0]; e.target.value = ""; if (!f) return;
     try {
       const data = JSON.parse(await f.text()); if (!data.docs || !data.docs.length) throw new Error("la sesión está vacía");
-      state.docs = data.docs.map((d, i) => ({ id: "d" + i, medio: d.medio, url: d.url || "", date: d.date || "", tipo: d.tipo || "Noticia", grupo: d.grupo || "", fecha: d.fecha || "", notas: d.notas || "", a: analyze(d.text, d.title || "") }));
+      state.docs = data.docs.map((d, i) => ({ id: "d" + i, medio: d.medio, url: d.url || "", date: d.date || "", tipo: d.tipo || "Noticia", grupo: d.grupo || "", fecha: d.fecha || "", notas: d.notas || "", ...Object.assign(newMeta(), { autor: d.autor || "", seccion: d.seccion || "", actualiz: d.actualiz || "", acceso: d.acceso || "Libre", check: d.check || {}, cod: d.cod || { c1: {}, c2: {} }, captura: d.captura || new Date().toLocaleDateString("es-CL") }), a: analyze(d.text, d.title || "") }));
+      state.agenda = data.agenda || {}; state.agendaSrc = data.agendaSrc || "";
       state.ai = data.ai || {}; state.sel = state.docs.length > 1 ? "all" : state.docs[0].id; state.tab = "resumen"; state.focus = ""; memo.clear();
       $("#welcome").style.display = "none"; $("#results").style.display = "block"; render(); toast("Sesión abierta: " + state.docs.length + " documento(s)");
     } catch (err) { toast("No se pudo abrir la sesión: " + err.message, { err: true }); }
